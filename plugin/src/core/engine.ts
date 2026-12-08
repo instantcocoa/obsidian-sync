@@ -15,7 +15,7 @@
 
 import { VaultCrypto, CryptoError, unwrapEpochKey, type FileMeta, PAD_BLOCK, MAX_PLAIN } from "./crypto";
 import { fromB64, bytesEqual } from "./encoding";
-import type { FileStat, StateStore, VaultFS } from "./fs";
+import { ConcurrentLocalEdit, sameStat, type FileStat, type StateStore, type VaultFS } from "./fs";
 import { mergeJson, mergeText } from "./merge";
 import { CHUNK_MAX, CHUNK_MIN, CHUNK_THRESHOLD, MAX_CHUNKS, gearTable, split } from "./chunks";
 import { conflictOrigin } from "./paths";
@@ -94,6 +94,14 @@ export interface State {
   poisoned?: number[];
   /** Conflict copies this device made itself (vault path → time), so the review dialog can tell them from look-alikes. */
   siblings?: Record<string, number>;
+  /**
+   * The op last posted for each path (path → op_id) whose answer has not
+   * been read yet, saved before the request goes out. A reply can be lost
+   * after the server accepted the op (the app suspended, the network cut);
+   * the next pull then delivers this device's own version, and whatever was
+   * typed since is a later edit of it, not a concurrent one.
+   */
+  posted?: Record<string, string>;
 }
 
 export interface EngineConfig {
@@ -179,7 +187,6 @@ export class SyncError extends Error {}
 type BlobCache = Map<string, Promise<Uint8Array>>;
 
 /** The local file changed between the apply decision and the write; the decision is remade. */
-class ConcurrentLocalEdit extends Error {}
 
 /** A write refused because another program holds the file (Windows sharing violation, a read-only or locked file). */
 /**
@@ -1508,6 +1515,21 @@ export class Engine {
         diskBytes = h.bytes;
       }
     }
+    if (this.state.posted?.[logical] === op.op_id) {
+      // Our own push, accepted by the server, its answer never read. The
+      // file here is that version or a later edit of it: there is no other
+      // side to merge with or to keep a copy against. Take the op as the
+      // base; what differs on disk (an edit, a deletion, a file put back
+      // after a pushed deletion) goes up next as the newer version.
+      delete this.state.posted[logical];
+      if (diskHash !== op.blob_id && !this.serverWins) {
+        this.log("info", `${devPath}: the server had accepted this device's last push; continuing from it`);
+        this.state.files[logical] = { hash: op.blob_id, seq: op.seq, at: op.created_at, size: -1, mtime: -1, by: op.device_id };
+        this.markDirty(logical);
+        this.scheduleSave();
+        return;
+      }
+    }
     // Present and different from what we last synced means a local edit.
     const localEdited = !!st && diskHash !== (e?.hash ?? null);
 
@@ -1773,13 +1795,12 @@ export class Engine {
     // The decision was taken from `seen`; the download above took time. If
     // the file is not as it was, someone wrote it meanwhile: do not overwrite.
     if (seen !== undefined) {
-      const now = await this.fs.stat(devPath);
-      if ((seen === null) !== (now === null) || (seen && now && (seen.size !== now.size || seen.mtime !== now.mtime))) throw new ConcurrentLocalEdit(devPath);
+      if (!sameStat(seen, await this.fs.stat(devPath))) throw new ConcurrentLocalEdit(devPath);
     }
     const mtime = Math.floor(meta.mtime || Date.now());
     this.state.inflight[logical] = { blob: blobId, seq: op.seq, size: plain.length, mtime };
     await this.flushState();
-    await this.fs.write(devPath, plain, mtime);
+    await this.writeUnlessChanged(logical, devPath, plain, mtime, seen);
     const st = (await this.fs.stat(devPath)) ?? { path: devPath, size: plain.length, mtime };
     delete this.state.inflight[logical];
     this.busyReported.delete(logical);
@@ -1789,6 +1810,21 @@ export class Engine {
     this.dirty.delete(logical);
     this.scheduleSave();
     this.hooks.afterApply?.(devPath, "put");
+  }
+
+  /**
+   * The write that follows an intent record. Saving that record took time
+   * too, so the file is checked once more by the filesystem itself, at the
+   * last moment it can; a refusal means nothing was written, and the record
+   * goes.
+   */
+  private async writeUnlessChanged(logical: string, devPath: string, data: Uint8Array, mtime: number, seen: FileStat | null | undefined): Promise<void> {
+    try {
+      await this.fs.write(devPath, data, mtime, seen);
+    } catch (e) {
+      if (e instanceof ConcurrentLocalEdit) delete this.state.inflight[logical];
+      throw e;
+    }
   }
 
   // ----- conflicts -----
@@ -1811,11 +1847,11 @@ export class Engine {
     // Decided from `seen` (the stat the local bytes were read under); if the
     // file is not as it was, those bytes are stale and nothing may be
     // written on their strength, not even the sibling.
-    if (seen !== undefined) {
-      const now = await this.fs.stat(this.device(logical));
-      if ((seen === null) !== (now === null) || (seen && now && (seen.size !== now.size || seen.mtime !== now.mtime))) throw new ConcurrentLocalEdit(logical);
-    }
     const devPath = this.device(logical);
+    const unchanged = async () => {
+      if (seen !== undefined && !sameStat(seen, await this.fs.stat(devPath))) throw new ConcurrentLocalEdit(logical);
+    };
+    await unchanged();
     const e = this.state.files[logical];
     if (head.blob_id === localHash) {
       this.state.files[logical] = { hash: localHash, seq: head.seq, at: head.created_at, size: local.length, mtime: e?.mtime ?? Date.now() };
@@ -1839,10 +1875,15 @@ export class Engine {
         const m = isJsonPath(logical) && isConfigLogical(logical) ? mergeJson(base, local, remote) : mergeText(base, local, remote);
         if (m.ok && m.merged) {
           const mergedHash = await this.vc.blobId(m.merged);
+          // The two downloads above took time, and an editor saves every
+          // couple of seconds: the merge was computed from `local`, and if
+          // the file has moved on, writing it would undo that save (found on
+          // a phone, 2026-12-08: text typed during the download vanished).
+          await unchanged();
           const mtime = Date.now();
           this.state.inflight[logical] = { blob: mergedHash, seq: head.seq, size: m.merged.length, mtime };
           await this.flushState();
-          await this.fs.write(devPath, m.merged, mtime);
+          await this.writeUnlessChanged(logical, devPath, m.merged, mtime, seen);
           delete this.state.inflight[logical];
           // Base is now the head; disk holds the merge, which is dirty and uploads next.
           this.state.files[logical] = { hash: head.blob_id, seq: head.seq, at: head.created_at, size: -1, mtime: -1 };
@@ -1852,10 +1893,13 @@ export class Engine {
           return;
         }
       } catch (err) {
+        if (err instanceof ConcurrentLocalEdit) throw err;
         this.log("warn", `three-way merge unavailable for ${devPath}`, err);
       }
     }
-    // Sibling copy, then apply the head.
+    // Sibling copy, then apply the head. Not from stale bytes: a copy of a
+    // version the file has already left would go up as a conflict nobody had.
+    await unchanged();
     const sibLogical = await this.siblingFor(logical, local);
     const own = (this.state.siblings ??= {});
     own[sibLogical] = Date.now();
@@ -1938,7 +1982,12 @@ export class Engine {
       // Post ops in chunks.
       for (let i = 0; i < pending.length; i += 200) {
         const chunk = pending.slice(i, i + 200);
+        const posted = (this.state.posted ??= {});
+        for (const p of chunk) posted[p.logical] = p.op.op_id;
+        await this.flushState();
         const res = await this.client.postOps(this.cfg.vaultId, chunk.map((p) => p.op));
+        // Answered: accepted, conflicting or refused, each is settled below.
+        for (const p of chunk) delete posted[p.logical];
         for (let j = 0; j < chunk.length; j++) {
           const p = chunk[j];
           const r = res.results[j];

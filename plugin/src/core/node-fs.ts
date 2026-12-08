@@ -3,7 +3,7 @@
  * end-to-end tests and usable for a headless CLI. Never imported by the
  * plugin bundle.
  */
-import type { FileStat, StateStore, VaultFS } from "./fs";
+import { ConcurrentLocalEdit, sameStat, type FileStat, type StateStore, type VaultFS } from "./fs";
 import { promises as fsp, watch, type FSWatcher } from "node:fs";
 import { isOsJunk } from "./paths";
 import * as nodePath from "node:path";
@@ -168,7 +168,7 @@ export class NodeFS implements VaultFS {
     return true;
   }
 
-  async write(path: string, data: Uint8Array, mtime: number): Promise<void> {
+  async write(path: string, data: Uint8Array, mtime: number, seen?: FileStat | null): Promise<void> {
     const abs = this.abs(path);
     await this.alignParentSpelling(path);
     await this.refuseAliasClash(path);
@@ -177,6 +177,10 @@ export class NodeFS implements VaultFS {
     await fsp.writeFile(tmp, data);
     const t = new Date(mtime);
     await fsp.utimes(tmp, t, t);
+    if (seen !== undefined && !sameStat(seen, await this.stat(path))) {
+      await fsp.rm(tmp, { force: true });
+      throw new ConcurrentLocalEdit(path);
+    }
     await fsp.rename(tmp, abs);
   }
 

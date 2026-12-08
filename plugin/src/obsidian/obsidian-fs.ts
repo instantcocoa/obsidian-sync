@@ -13,7 +13,7 @@
  */
 import { App, TFile, TFolder, normalizePath } from "obsidian";
 import { isOsJunk, isSafeDevicePath } from "../core/paths";
-import type { FileStat, VaultFS, StateStore } from "../core/fs";
+import { ConcurrentLocalEdit, sameStat, type FileStat, type VaultFS, type StateStore } from "../core/fs";
 
 type AdapterExt = App["vault"]["adapter"] & {
   reconcileInternalFile?: (path: string) => Promise<void>;
@@ -290,7 +290,7 @@ export class ObsidianFS implements VaultFS {
     return true;
   }
 
-  async write(path: string, data: Uint8Array, mtime: number): Promise<void> {
+  async write(path: string, data: Uint8Array, mtime: number, seen?: FileStat | null): Promise<void> {
     path = this.checked(path);
     const opts = { mtime: Math.floor(mtime) };
     const buf = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
@@ -298,15 +298,22 @@ export class ObsidianFS implements VaultFS {
     await this.ensureFolder(path);
     if (this.isDot(path)) {
       if (!(await this.exactName(path))) await this.refuseCaseClash(path);
+      if (seen !== undefined && !sameStat(seen, await this.stat(path))) throw new ConcurrentLocalEdit(path);
       await this.app.vault.adapter.writeBinary(path, buf, opts);
       await this.verifyWrite(path, buf, opts);
       await (this.app.vault.adapter as AdapterExt).reconcileInternalFile?.(path).catch(() => {});
       return;
     }
     const existing = this.app.vault.getAbstractFileByPath(path);
-    if (existing instanceof TFile) await this.app.vault.modifyBinary(existing, buf, opts);
-    else {
+    if (existing instanceof TFile) {
+      // Obsidian keeps a note's stat in memory and updates it when it saves,
+      // so this check and the call below run with nothing in between: a save
+      // the editor made a moment ago is seen here, not overwritten.
+      if (seen !== undefined && !sameStat(seen, existing.stat)) throw new ConcurrentLocalEdit(path);
+      await this.app.vault.modifyBinary(existing, buf, opts);
+    } else {
       await this.refuseCaseClash(path);
+      if (seen !== undefined && !sameStat(seen, await this.stat(path))) throw new ConcurrentLocalEdit(path);
       await this.app.vault.createBinary(path, buf, opts);
     }
     await this.verifyWrite(path, buf, opts);

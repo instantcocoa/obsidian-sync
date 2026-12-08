@@ -16,6 +16,18 @@ export interface FileStat {
   mtime: number; // ms since epoch, integer
 }
 
+/**
+ * A write refused because the file is no longer as the caller last saw it:
+ * someone (the editor, usually) saved it in between. Nothing was written.
+ */
+export class ConcurrentLocalEdit extends Error {}
+
+/** Is the file still as it was when `seen` was taken (null: still absent)? */
+export function sameStat(seen: FileStat | null, now: { size: number; mtime: number } | null): boolean {
+  if (seen === null || now === null) return seen === null && now === null;
+  return seen.size === now.size && Math.floor(seen.mtime) === Math.floor(now.mtime);
+}
+
 export interface VaultFS {
   /** Name of the config directory at the vault root, usually ".obsidian". */
   readonly configDir: string;
@@ -29,8 +41,14 @@ export interface VaultFS {
   listDot?(): Promise<FileStat[]>;
   stat(path: string): Promise<FileStat | null>;
   read(path: string): Promise<Uint8Array>;
-  /** Create or replace, creating parent folders, setting mtime when supported. */
-  write(path: string, data: Uint8Array, mtime: number): Promise<void>;
+  /**
+   * Create or replace, creating parent folders, setting mtime when supported.
+   * With `seen` (a stat, or null for "no file"), the write is conditional:
+   * if the file is not as it was then, throw ConcurrentLocalEdit and write
+   * nothing. The check is made as late as the implementation can, so a save
+   * by the editor cannot slip in between a caller's own stat and the write.
+   */
+  write(path: string, data: Uint8Array, mtime: number, seen?: FileStat | null): Promise<void>;
   /** Remove a file; implementations may move it to a trash. */
   remove(path: string): Promise<void>;
   /**

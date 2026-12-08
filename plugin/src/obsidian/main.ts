@@ -7,6 +7,7 @@
  * data.json, which the default exclusions keep out of sync.
  */
 import { parseInviteLink, parseCreateLink, isCreateLink } from "../core/crypto";
+import { installDoubledReturnGuard } from "./ios-return";
 import { Notice, Plugin, Platform, type App } from "obsidian";
 import { Engine, type EngineConfig, type Status } from "../core/engine";
 import type { VaultInfo } from "../core/transport";
@@ -140,6 +141,13 @@ export default class ObsyncPlugin extends Plugin {
 
   override async onload(): Promise<void> {
     await this.loadSettings();
+    // Obsidian for iOS can make two new lines of one Return (see ios-return.ts).
+    if (Platform.isIosApp) {
+      installDoubledReturnGuard(
+        (type, cb) => this.registerDomEvent(document, type, cb, { capture: true }),
+        (msg) => console.debug(`obsync: ${msg}`),
+      );
+    }
     this.hooks = new ConfigHooks(this.app, this.manifest.id, (msg, ms) => this.routineNotice(msg, ms));
     this.statusEl = this.addStatusBarItem();
     this.statusEl.setText("obsync: off");

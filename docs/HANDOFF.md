@@ -244,6 +244,25 @@ DESIGN.md has the reasoning for each; the READMEs describe the result.
   the last good addresses (N7). The keychain-confirming restart waits for 30
   s without an edit (N8). Still open: streaming chunked writes to disk so a
   phone never holds a large file in memory (the root of N1 to N3).
+- **After 1.0.6, not yet released (2026-12-08), from a hunt on a phone**
+  (`plugin/test/save-during-merge.test.ts`, `ios-return.test.ts`; rerun on
+  an iPhone with an XCUITest driver and a second device writing the same
+  note). The report was "Return sometimes makes two new lines on iOS". That
+  one is Obsidian's, not sync: with every community plugin off, iOS 1.15.1
+  doubles the new line after a word autocorrect flags but leaves as typed,
+  when the cursor is not at the end of the note. `src/obsidian/ios-return.ts`
+  cancels the duplicate (iOS only; the comment there has the event order).
+  Two engine defects found on the way are fixed. A merge checked the file,
+  downloaded the base and the other version, then wrote: a save the editor
+  made during the downloads was overwritten (typed text lost, 4 times in 40
+  rounds with another device writing every 0.7 s; none in 80 rounds since).
+  The merge and the conflict copy now re-check, and `VaultFS.write` takes
+  the stat the decision was made from and refuses if the file has moved on;
+  in Obsidian that check and the write have nothing in between. And a push
+  the server accepted whose answer was lost came back on the next pull as a
+  "remote" version, so what was typed since became a conflict copy of the
+  user's own text: the op id of each unanswered push is kept in
+  `state.posted`, and that op is taken as the new base instead.
 - **1.0.6, two bugs from real use** (`plugin/test/prune-emptied-folders.test.ts`,
   `settle-concurrent-save.test.ts`, one case in `obsidian.test.ts`). Only
   files are synced, so a folder moved or deleted on one device stayed behind

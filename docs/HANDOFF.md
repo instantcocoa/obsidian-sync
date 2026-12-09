@@ -263,6 +263,26 @@ DESIGN.md has the reasoning for each; the READMEs describe the result.
   "remote" version, so what was typed since became a conflict copy of the
   user's own text: the op id of each unanswered push is kept in
   `state.posted`, and that op is taken as the new base instead.
+  A review of those two fixes, and more runs on the phone, found the rest
+  (`obsidian-fs-seen.test.ts`, later cases in `save-during-merge.test.ts`).
+  The editor's autosave is a queued write like the plugin's, and
+  `TFile.stat` only moves when a save has finished: a save already on its
+  way passed the check and was overwritten, and one queued just behind the
+  plugin's write landed on top of it with text taken before it (the other
+  device's edit undone, then a conflict copy). `ObsidianFS.write` now waits
+  while `file.saving` is set, on the adapter's queue (`adapter.promise`),
+  as Obsidian's own Sync does, and reports a write a later save overwrote
+  as not done, so the engine decides again from the file. Both fields are
+  undocumented; without them the write behaves as before. In the engine: a
+  refused write removes its intent record from the state file at once; a
+  merge's record names the local bytes it was computed from, so a kill
+  between the record and the write no longer has the edit taken for torn
+  bytes and overwritten; bytes recovery does give up are first copied to
+  `.trash/obsync-interrupted/`; an unanswered push is recognised even when
+  another device's version is already on top of it in the same batch; and
+  the `posted` marks of a request are cleared one by one as each answer is
+  settled. Seen and not addressed: on a phone carrying a desktop vault's
+  plugins and themes, a sync pass can hold the main thread for about 0.4 s.
 - **1.0.6, two bugs from real use** (`plugin/test/prune-emptied-folders.test.ts`,
   `settle-concurrent-save.test.ts`, one case in `obsidian.test.ts`). Only
   files are synced, so a folder moved or deleted on one device stayed behind

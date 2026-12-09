@@ -69,9 +69,9 @@ async function launch(
     return get(v, id, s);
   };
   const w = dev.fs.write.bind(dev.fs);
-  dev.fs.write = async (p: string, d: Uint8Array, m: number) => {
+  dev.fs.write = async (p, d, m, seen) => {
     if (shouldDie({ kind: "write", id: p, eng })) return kill();
-    return w(p, d, m);
+    return w(p, d, m, seen);
   };
   const r = await Promise.race([dev.sync().then(() => "done" as const), death.then(() => "killed" as const)]);
   const persisted = r === "killed" ? await death : null;

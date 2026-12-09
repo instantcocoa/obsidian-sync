@@ -60,9 +60,9 @@ describe("applyBatch holds a whole batch of blobs in memory", () => {
         return r;
       };
       const origWrite = b.fs.write.bind(b.fs);
-      b.fs.write = async (p, d, m) => {
+      b.fs.write = async (p, d, m, seen) => {
         if (fetchedAtFirstWrite < 0) fetchedAtFirstWrite = fetched;
-        return origWrite(p, d, m);
+        return origWrite(p, d, m, seen);
       };
       await b.sync();
       expect((await b.files()).filter((f) => f.startsWith("photos/")).length).toBe(N);

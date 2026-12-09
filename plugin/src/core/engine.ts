@@ -52,6 +52,13 @@ export interface Inflight {
   seq: number;
   size: number;
   mtime: number;
+  /**
+   * For a merge: the id of the local bytes it was computed from. Found on
+   * disk at the next start, they mean the write never happened and the edit
+   * is intact (they are neither the merge nor the base, and must not be
+   * taken for the torn remains of the write).
+   */
+  from?: string;
 }
 
 export interface State {
@@ -684,10 +691,20 @@ export class Engine {
     } else if (hash === this.state.files[logical]?.hash) {
       // Old bytes still there: the write never happened. Replay.
       this.rewindCursor(inf.seq - 1);
+    } else if (inf.from !== undefined && hash === inf.from) {
+      // The edit a merge was computed from, untouched: the app died between
+      // the intent record and the write. Still a local edit; replay the
+      // other version and merge again.
+      this.markDirty(logical);
+      this.rewindCursor(inf.seq - 1);
     } else {
       // Partial bytes of our own interrupted write. They are not a user edit:
       // record them as "what we last synced" at the old base so the pending
       // remote op simply overwrites them instead of spawning a conflict copy.
+      // "Not a user edit" is an inference from the record alone, and a save
+      // by the editor inside the same few milliseconds would look the same,
+      // so the bytes are kept in the trash before they are given up.
+      await this.keepInterrupted(devPath, st);
       this.log("warn", `interrupted write detected for ${devPath}; re-applying remote version`);
       const old = this.state.files[logical];
       this.state.files[logical] = { hash, seq: old?.seq ?? 0, size: st.size, mtime: st.mtime };
@@ -696,6 +713,18 @@ export class Engine {
     }
     delete this.state.inflight[logical];
     this.scheduleSave();
+  }
+
+  /** A copy of what an interrupted write left, under `.trash/obsync-interrupted/` at its vault path. Best effort. */
+  private async keepInterrupted(devPath: string, st: FileStat): Promise<void> {
+    if (st.size === 0) return;
+    try {
+      const kept = `.trash/obsync-interrupted/${devPath}`;
+      await this.fs.write(kept, await this.fs.read(devPath), st.mtime);
+      this.log("info", `what was in ${devPath} is kept as ${kept}`);
+    } catch (e) {
+      this.log("warn", `could not keep a copy of what an interrupted write left in ${devPath}`, e);
+    }
   }
 
   private rewindCursor(to: number): void {
@@ -1241,6 +1270,17 @@ export class Engine {
     // land once the old name is gone.
     const last = new Map<string, Decoded>();
     for (const d of decoded) if (d.meta) last.set(d.logical, d);
+    // An op of ours whose answer was lost (state.posted), with another
+    // device's version already on top of it in this batch. Only the newest
+    // op is applied below, so take ours as the base first: what was typed
+    // here since is then an edit of the version the other device built on,
+    // not of the one before it. Nothing is downloaded or written for this.
+    if (this.state.posted && !this.serverWins) {
+      for (const d of decoded) {
+        if (!d.meta || last.get(d.logical) === d || this.state.posted[d.logical] !== d.op.op_id) continue;
+        await this.withLock(d.logical, () => this.applyRemoteOnce(d.logical, d.op, d.meta!, new Map(), true));
+      }
+    }
     const ordered = [...last.values()].sort((x, y) => Number(x.op.blob_id !== null) - Number(y.op.blob_id !== null));
     // Blobs we will probably write (skip excluded and already-synced), fetched
     // a bounded window ahead of the op being applied. `meta.size` is known
@@ -1490,7 +1530,7 @@ export class Engine {
     }
   }
 
-  private async applyRemoteOnce(logical: string, op: WireOp, meta: FileMeta, blobs: BlobCache): Promise<void> {
+  private async applyRemoteOnce(logical: string, op: WireOp, meta: FileMeta, blobs: BlobCache, ownOnly = false): Promise<void> {
     const devPath = this.device(logical);
     const e = this.state.files[logical];
     if (e && e.seq >= op.seq) return; // already applied (replay after a rewind)
@@ -1529,6 +1569,12 @@ export class Engine {
         this.scheduleSave();
         return;
       }
+    }
+    if (ownOnly) {
+      // Superseded in this batch and the file is exactly our version (or a
+      // reset is running): the newest op decides, nothing to do for this one.
+      if (st && diskHash === op.blob_id) this.state.files[logical] = { hash: op.blob_id, seq: op.seq, at: op.created_at, size: st.size, mtime: st.mtime, by: op.device_id };
+      return;
     }
     // Present and different from what we last synced means a local edit.
     const localEdited = !!st && diskHash !== (e?.hash ?? null);
@@ -1822,7 +1868,12 @@ export class Engine {
     try {
       await this.fs.write(devPath, data, mtime, seen);
     } catch (e) {
-      if (e instanceof ConcurrentLocalEdit) delete this.state.inflight[logical];
+      if (e instanceof ConcurrentLocalEdit) {
+        // Saved at once: left in the state file, the record would have the
+        // next start take the save that caused this refusal for torn bytes.
+        delete this.state.inflight[logical];
+        await this.flushState();
+      }
       throw e;
     }
   }
@@ -1881,7 +1932,7 @@ export class Engine {
           // a phone, 2026-12-08: text typed during the download vanished).
           await unchanged();
           const mtime = Date.now();
-          this.state.inflight[logical] = { blob: mergedHash, seq: head.seq, size: m.merged.length, mtime };
+          this.state.inflight[logical] = { blob: mergedHash, seq: head.seq, size: m.merged.length, mtime, from: localHash };
           await this.flushState();
           await this.writeUnlessChanged(logical, devPath, m.merged, mtime, seen);
           delete this.state.inflight[logical];
@@ -1986,12 +2037,14 @@ export class Engine {
         for (const p of chunk) posted[p.logical] = p.op.op_id;
         await this.flushState();
         const res = await this.client.postOps(this.cfg.vaultId, chunk.map((p) => p.op));
-        // Answered: accepted, conflicting or refused, each is settled below.
-        for (const p of chunk) delete posted[p.logical];
         for (let j = 0; j < chunk.length; j++) {
           const p = chunk[j];
           const r = res.results[j];
           await this.withLock(p.logical, async () => {
+            // Answered, and about to be settled. One by one: if settling an
+            // earlier op of this chunk fails, the later ones were accepted
+            // all the same and are still unread answers.
+            delete posted[p.logical];
             try {
               await this.settle(p, r);
             } catch (e) {

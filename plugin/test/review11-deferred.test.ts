@@ -79,12 +79,12 @@ function refuseNotes(mac: Device): { on: boolean; refused: number } {
   const orig = mac.fs.write.bind(mac.fs);
   const origProbe = mac.fs.aliasRefusal?.bind(mac.fs);
   const ctl = { on: true, refused: 0 };
-  mac.fs.write = async (p, d, m) => {
+  mac.fs.write = async (p, d, m, seen) => {
     if (ctl.on && p.startsWith("notes/")) {
       ctl.refused++;
       throw ALIAS("notes");
     }
-    return orig(p, d, m);
+    return orig(p, d, m, seen);
   };
   // The engine asks the volume first (VaultFS.aliasRefusal) before it
   // downloads anything for a parked op; the stub must answer the way the
@@ -233,13 +233,13 @@ describe("D. a write that fails after touching the file: the deferred path forge
   function shortWriteOnce(mac: Device, path: string): { done: boolean } {
     const orig = mac.fs.write.bind(mac.fs);
     const st = { done: false };
-    mac.fs.write = async (p, d, m) => {
+    mac.fs.write = async (p, d, m, seen) => {
       if (!st.done && p === path) {
         st.done = true;
         await mac.rawWrite(p, new Uint8Array(0));
         throw new Error(`write verification failed for ${p}: wrote ${d.length} bytes, the adapter reports 0`);
       }
-      return orig(p, d, m);
+      return orig(p, d, m, seen);
     };
     return st;
   }

@@ -100,12 +100,12 @@ function refuseNotes(mac: Device): { on: boolean; refused: number } {
   const orig = mac.fs.write.bind(mac.fs);
   const origProbe = mac.fs.aliasRefusal?.bind(mac.fs);
   const ctl = { on: true, refused: 0 };
-  mac.fs.write = async (p, d, m) => {
+  mac.fs.write = async (p, d, m, seen) => {
     if (ctl.on && p.startsWith("notes/")) {
       ctl.refused++;
       throw ALIAS("notes");
     }
-    return orig(p, d, m);
+    return orig(p, d, m, seen);
   };
   mac.fs.aliasRefusal = async (p) => (ctl.on && p.startsWith("notes/") ? ALIAS("notes").message : (await origProbe?.(p)) ?? null);
   return ctl;

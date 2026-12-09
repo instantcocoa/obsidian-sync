@@ -384,12 +384,12 @@ describe("recovery paths", () => {
     await a.sync();
     const ow = b.fs.write.bind(b.fs);
     let fail = true;
-    b.fs.write = async (p, d, m) => {
+    b.fs.write = async (p, d, m, seen) => {
       if (fail && p === "d.md") {
         fail = false;
         throw new Error("EIO: disk error");
       }
-      return ow(p, d, m);
+      return ow(p, d, m, seen);
     };
     await b.sync(); // skips d.md, reports, moves on
     await converge([a, b]);

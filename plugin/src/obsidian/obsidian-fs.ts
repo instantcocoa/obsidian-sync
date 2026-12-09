@@ -306,17 +306,58 @@ export class ObsidianFS implements VaultFS {
     }
     const existing = this.app.vault.getAbstractFileByPath(path);
     if (existing instanceof TFile) {
-      // Obsidian keeps a note's stat in memory and updates it when it saves,
-      // so this check and the call below run with nothing in between: a save
-      // the editor made a moment ago is seen here, not overwritten.
-      if (seen !== undefined && !sameStat(seen, existing.stat)) throw new ConcurrentLocalEdit(path);
+      // Obsidian keeps a note's stat in memory and updates it when a save
+      // has finished. A save still on its way (the editor's autosave is a
+      // queued write like ours) has not moved it yet, so a check made now
+      // would pass and our bytes would land on top of that save: typed text
+      // gone, seen on a phone twice in 40 rounds (2026-12-08). Let such a
+      // save finish first; then the check and the call below run with
+      // nothing in between.
+      const settled = await this.saveSettled(existing);
+      if (seen !== undefined && (!settled || !sameStat(seen, existing.stat))) throw new ConcurrentLocalEdit(path);
       await this.app.vault.modifyBinary(existing, buf, opts);
+      // The other order: the editor asked for its save while ours was in
+      // the queue. Its text was taken before our bytes existed, lands on top
+      // of them, and the editor ignores our change because it was saving
+      // (seen on the same phone: the other device's edit undone, then a
+      // conflict copy). The file now holds an edit of what was there before
+      // our write, so the write did not happen as far as the caller is
+      // concerned: it decides again from what is on disk.
+      const ours = { size: existing.stat.size, mtime: existing.stat.mtime };
+      if (seen !== undefined && this.isSaving(existing)) {
+        await this.saveSettled(existing);
+        if (existing.stat.size !== ours.size || existing.stat.mtime !== ours.mtime) throw new ConcurrentLocalEdit(path);
+      }
     } else {
       await this.refuseCaseClash(path);
       if (seen !== undefined && !sameStat(seen, await this.stat(path))) throw new ConcurrentLocalEdit(path);
       await this.app.vault.createBinary(path, buf, opts);
     }
     await this.verifyWrite(path, buf, opts);
+  }
+
+  /**
+   * Wait until Obsidian is not in the middle of saving `file`; false if it
+   * never stopped. Every vault write counts itself in `file.saving` from the
+   * moment it is called, and runs on the adapter's one queue (`promise`),
+   * updating `file.stat` inside its turn. Obsidian's own Sync waits the same
+   * way before it writes a download. Neither field is in the public API:
+   * where one is missing this returns true and the write goes ahead as it
+   * did before.
+   */
+  private isSaving(file: TFile): boolean {
+    const n = (file as unknown as { saving?: number }).saving;
+    return typeof n === "number" && n > 0;
+  }
+
+  private async saveSettled(file: TFile): Promise<boolean> {
+    for (let i = 0; i < 100; i++) {
+      if (!this.isSaving(file)) return true;
+      const queue = (this.app.vault.adapter as unknown as { promise?: PromiseLike<unknown> }).promise;
+      if (!queue || typeof queue.then !== "function") return true;
+      await new Promise<void>((done) => queue.then(() => done(), () => done()));
+    }
+    return false;
   }
 
   /**

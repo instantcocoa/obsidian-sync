@@ -401,9 +401,9 @@ describe("two devices", () => {
     // Windows refuses the write with EBUSY. Simulate at the file layer.
     const realWrite = b.fs.write.bind(b.fs);
     let locked = true;
-    b.fs.write = async (p, data, mtime) => {
+    b.fs.write = async (p, data, mtime, seen) => {
       if (locked && p === "open.md") throw new Error("EBUSY: resource busy or locked, open 'open.md'");
-      return realWrite(p, data, mtime);
+      return realWrite(p, data, mtime, seen);
     };
     const skipped: [string, string][] = [];
     b.engine["hooks"].onSkipped = (p: string, why: string) => skipped.push([p, why]);

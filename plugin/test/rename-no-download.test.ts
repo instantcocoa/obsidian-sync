@@ -34,7 +34,12 @@ describe("content already on the device is not downloaded again", () => {
     await a.write("note.md", "text\n", 1_700_000_001_000);
     await a.sync();
     await b.sync();
-    expect(gets).toBe(2);
+    // One download for the note, and one per distinct chunk of the big file.
+    // How many chunks depends on the vault's own chunking seed: with this
+    // repeating content it is usually one and now and then a dozen (the
+    // fixed "2" here failed on CI once in a while).
+    const chunks = await (a.engine as unknown as { chunksOf(b: Uint8Array): Promise<{ ids: string[] } | null> }).chunksOf(big);
+    expect(gets).toBe(1 + new Set(chunks?.ids ?? ["whole"]).size);
 
     // Rename on A: delete + put of the same content.
     await a.write("renamed.bin", big, 1_700_000_000_000);

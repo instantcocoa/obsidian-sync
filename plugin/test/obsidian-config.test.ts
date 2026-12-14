@@ -179,6 +179,25 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, config conflict root cause", () =
     expect(ownB).not.toBeNull();
     const ja = await appJson(a);
     expect(ownB).not.toBe(ja);
+    // Each setConfig above also left a debounced save pending. If the join
+    // below finishes before it fires (the macOS runner joins in half a
+    // second), Obsidian writes its in-memory settings over the adopted file:
+    // a legitimate later edit by B, but not what this test is about. Let the
+    // file go quiet first.
+    {
+      const file = join(b.vault, ".obsidian/app.json");
+      const deadline = Date.now() + 30_000;
+      let last = (await fsp.stat(file)).mtimeMs;
+      let quietSince = Date.now();
+      while (Date.now() < deadline && Date.now() - quietSince < 5_000) {
+        await new Promise((r) => setTimeout(r, 250));
+        const now = (await fsp.stat(file).catch(() => ({ mtimeMs: -1 }))).mtimeMs;
+        if (now !== last) {
+          last = now;
+          quietSince = Date.now();
+        }
+      }
+    }
 
     await b.eval((plugin) => {
       plugin.engineOverrides = {};

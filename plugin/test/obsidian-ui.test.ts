@@ -134,17 +134,17 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, settings UI onboarding, rate limi
     } else {
       expect(safe.available).toBe(true);
       await a.eval((plugin) => plugin.setProtection("safe"));
-      const sealed = JSON.parse(await fsp.readFile(join(a.vault, ".obsidian/plugins/obsync/data.json"), "utf8"));
+      const sealed = JSON.parse(await a.readJsonFile(".obsidian/plugins/obsync/data.json"));
       expect(sealed.identity).toBeNull();
       expect(sealed.sealed.method).toBe("safe");
       await a.eval((plugin) => plugin.setProtection("none"));
     }
 
     await a.eval((plugin) => plugin.setProtection("pin", { pin: "4321-abcd" }));
-    const onDisk = JSON.parse(await fsp.readFile(join(a.vault, ".obsidian/plugins/obsync/data.json"), "utf8"));
+    const onDisk = JSON.parse(await a.readJsonFile(".obsidian/plugins/obsync/data.json"));
     expect(onDisk.identity).toBeNull();
     expect(onDisk.sealed.method).toBe("pin");
-    const raw = await fsp.readFile(join(a.vault, ".obsidian/plugins/obsync/data.json"), "utf8");
+    const raw = await a.readJsonFile(".obsidian/plugins/obsync/data.json");
     expect(raw).not.toContain("dv_"); // device token not in the clear
     expect(raw).not.toMatch(/"k_id"/);
 
@@ -173,7 +173,7 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, settings UI onboarding, rate limi
     expect(await b.waitForFile("After unlock.md", "unlocked\n")).not.toBeNull();
     // Back to none for the remaining tests.
     await a.eval((plugin) => plugin.setProtection("none"));
-    const clear = JSON.parse(await fsp.readFile(join(a.vault, ".obsidian/plugins/obsync/data.json"), "utf8"));
+    const clear = JSON.parse(await a.readJsonFile(".obsidian/plugins/obsync/data.json"));
     expect(clear.identity).not.toBeNull();
     expect(clear.sealed).toBeNull();
   }, 150_000);
@@ -185,8 +185,7 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, settings UI onboarding, rate limi
     await a.eval(() => void ((globalThis as any).__obsyncSecretOnDesktop = true));
     expect((await a.eval((plugin) => plugin.protectionOptions())).find((o: { method: string }) => o.method === "secret").available).toBe(true);
     await a.eval((plugin) => plugin.setProtection("secret"));
-    const file = join(a.vault, ".obsidian/plugins/obsync/data.json");
-    let onDisk = JSON.parse(await fsp.readFile(file, "utf8"));
+    let onDisk = JSON.parse(await a.readJsonFile(".obsidian/plugins/obsync/data.json"));
     expect(onDisk.sealed.method).toBe("secret");
     expect(onDisk.identity).toBeNull();
     // Where the renderer can read Obsidian's native secret store back (Linux
@@ -217,7 +216,7 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, settings UI onboarding, rate limi
       // but confirms nothing: Obsidian may still hold the secret only in
       // memory, so the fallback copy stays (unlockFromSecret).
       await reload();
-      expect(JSON.parse(await fsp.readFile(file, "utf8")).protection.fallback).toBeTruthy();
+      expect(JSON.parse(await a.readJsonFile(".obsidian/plugins/obsync/data.json")).protection.fallback).toBeTruthy();
       // An app relaunch is a new JavaScript context. The per-context nonce
       // lives on globalThis, so dropping it is what a relaunch looks like to
       // the plugin: the key was found in a context that did not write it, the
@@ -225,7 +224,7 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, settings UI onboarding, rate limi
       await a.eval(() => void delete (globalThis as any).__obsyncSecretContext);
       await reload();
     }
-    const raw = await fsp.readFile(file, "utf8");
+    const raw = await a.readJsonFile(".obsidian/plugins/obsync/data.json");
     onDisk = JSON.parse(raw);
     expect(onDisk.protection.fallback).toBeUndefined();
     expect(onDisk.identity).toBeNull();
@@ -237,14 +236,14 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, settings UI onboarding, rate limi
     // The entry deleted behind the plugin's back (a reinstall): locked, sealed keys untouched.
     const savedKey: Promise<string> = a.eval((_p, app, i) => (app as any).secretStorage.getSecret(i), id);
     await savedKey;
-    const before = await fsp.readFile(file, "utf8");
+    const before = await a.readJsonFile(".obsidian/plugins/obsync/data.json");
     await a.eval((_p, app, i) => (app as any).secretStorage.deleteSecret(i), id);
     await a.eval(async (_p, app) => {
       await app.plugins.disablePlugin("obsync");
       await app.plugins.enablePlugin("obsync");
     });
     expect(await a.waitFor(() => (globalThis as any).app.plugins.plugins.obsync?.locked === true, 15_000)).toBe(true);
-    expect(await fsp.readFile(file, "utf8")).toBe(before);
+    expect(await a.readJsonFile(".obsidian/plugins/obsync/data.json")).toBe(before);
     // Put the entry back (what a keychain restore would do) and it opens again.
     const key = JSON.parse(before).protection.secretId;
     expect(key).toBe(id);
@@ -255,7 +254,7 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, settings UI onboarding, rate limi
     // Back to none: the keychain entry is removed with it.
     await a.eval((plugin) => plugin.setProtection("none"));
     expect(await a.eval((_p, app, i) => (app as any).secretStorage.listSecrets().includes(i), id)).toBe(false);
-    const clear = JSON.parse(await fsp.readFile(file, "utf8"));
+    const clear = JSON.parse(await a.readJsonFile(".obsidian/plugins/obsync/data.json"));
     expect(clear.identity).not.toBeNull();
     expect(clear.sealed).toBeNull();
     await a.eval(() => void ((globalThis as any).__obsyncSecretOnDesktop = false));

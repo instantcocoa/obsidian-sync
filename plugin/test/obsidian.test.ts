@@ -51,7 +51,7 @@ describe.skipIf(!OBSIDIAN_BIN)("inside real Obsidian", () => {
     // Keys live only in the plugin's own data.json, and where the OS keychain
     // is real (macOS, Windows) they are sealed there by default at enrolment;
     // on a headless Linux box there is no keychain, so they are in the clear.
-    const dataA = JSON.parse(await fsp.readFile(join(a.vault, ".obsidian/plugins/obsync/data.json"), "utf8"));
+    const dataA = JSON.parse(await a.readJsonFile(".obsidian/plugins/obsync/data.json"));
     if (dataA.sealed) {
       expect(dataA.identity).toBeNull();
       expect(dataA.sealed.method).toBe("safe");

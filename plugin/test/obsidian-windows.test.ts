@@ -274,8 +274,7 @@ describe.skipIf(!OBSIDIAN_BIN || !WIN)("real Obsidian on Windows", () => {
     const opts: { method: string; available: boolean }[] = await w.eval((plugin) => plugin.protectionOptions());
     expect(opts.find((o) => o.method === "safe")!.available).toBe(true);
     await w.eval((plugin) => plugin.setProtection("safe"));
-    const file = join(w.vault, ".obsidian/plugins/obsync/data.json");
-    const raw = await fsp.readFile(file, "utf8");
+    const raw = await w.readJsonFile(".obsidian/plugins/obsync/data.json");
     const onDisk = JSON.parse(raw);
     expect(onDisk.identity).toBeNull();
     expect(onDisk.sealed.method).toBe("safe");
@@ -304,7 +303,7 @@ describe.skipIf(!OBSIDIAN_BIN || !WIN)("real Obsidian on Windows", () => {
     if (landed === null) console.log(`did not land: ${await w.diagnostics()}\n--- console tail ---\n${w.log.split("\n").slice(-40).join("\n")}`);
     expect(landed).not.toBeNull();
     await w.eval((plugin) => plugin.setProtection("none"));
-    expect(JSON.parse(await fsp.readFile(file, "utf8")).identity).not.toBeNull();
+    expect(JSON.parse(await w.readJsonFile(".obsidian/plugins/obsync/data.json")).identity).not.toBeNull();
   }, 120_000);
 
   it("6. a note locked by another process: the remote edit is reported, nothing partial is left, and it lands once the lock goes", async () => {

@@ -88,7 +88,9 @@ describe.skipIf(!OBSIDIAN_BIN || process.platform !== "darwin")("real Obsidian o
     expect(hNew.filter((o) => o.blob_id).length).toBe(1);
     expect(hOld.length).toBeLessThanOrEqual(2);
     expect(hOld.at(-1)!.blob_id).toBeNull(); // the old casing is a tombstone on the server, so a case-sensitive device will not keep both
-    expect(s2 - seqBefore).toBeLessThanOrEqual(3);
+    // Counted on these two paths only: Obsidian rewrites its own config files
+    // whenever it likes, and each of those is an op on the same vault.
+    expect(hOld.filter((o) => o.seq > seqBefore).length + hNew.length).toBeLessThanOrEqual(3);
   }, 180_000);
 
   it("3. an NFD-named note created on A syncs as one file, survives an edit on B, and comes back as one file", async () => {
@@ -215,8 +217,7 @@ describe.skipIf(!OBSIDIAN_BIN || process.platform !== "darwin")("real Obsidian o
     expect(touchAvail).toBe(false);
 
     await a.eval((plugin) => plugin.setProtection("safe"));
-    const dataPath = join(a.vault, ".obsidian/plugins/obsync/data.json");
-    const raw = await fsp.readFile(dataPath, "utf8");
+    const raw = await a.readJsonFile(".obsidian/plugins/obsync/data.json");
     const onDisk = JSON.parse(raw);
     expect(onDisk.identity).toBeNull();
     expect(onDisk.sealed.method).toBe("safe");
@@ -260,9 +261,9 @@ describe.skipIf(!OBSIDIAN_BIN || process.platform !== "darwin")("real Obsidian o
     await a.eval((_p, app) => app.vault.create("After keychain.md", "unlocked by the keychain\n"));
     expect(await b.waitForFile("After keychain.md", "unlocked by the keychain\n", 60_000)).not.toBeNull();
     // Still sealed on disk after the reload-and-save cycle.
-    expect(JSON.parse(await fsp.readFile(dataPath, "utf8")).identity).toBeNull();
+    expect(JSON.parse(await a.readJsonFile(".obsidian/plugins/obsync/data.json")).identity).toBeNull();
     await a.eval((plugin) => plugin.setProtection("none"));
-    expect(JSON.parse(await fsp.readFile(dataPath, "utf8")).identity).not.toBeNull();
+    expect(JSON.parse(await a.readJsonFile(".obsidian/plugins/obsync/data.json")).identity).not.toBeNull();
   }, 150_000);
 
   it("6. the server goes away and comes back (sleep/wake stand-in): the plugin reconnects and catches up without a restart", async () => {

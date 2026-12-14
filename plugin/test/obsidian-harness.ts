@@ -68,6 +68,16 @@ export class ObsidianInstance {
     const args = [
       "--no-sandbox",
       ...(darwin ? [] : ["--disable-gpu", "--disable-software-rasterizer"]),
+      // Two instances open their windows on top of each other. Chromium
+      // treats a covered or unfocused window as hidden: no animation frames,
+      // timers held to one a second and, after five minutes, one a minute.
+      // On the macOS runners that showed up as a settings window that never
+      // rendered and a two-second debounced save that took over forty.
+      // These are the switches Playwright passes to a Chromium it launches.
+      "--disable-renderer-backgrounding",
+      "--disable-background-timer-throttling",
+      "--disable-backgrounding-occluded-windows",
+      "--disable-features=CalculateNativeWinOcclusion,IntensiveWakeUpThrottling",
       `--user-data-dir=${join(o.state, "user-data")}`,
       `--remote-debugging-port=${o.port}`,
       `obsidian://open?path=${encodeURIComponent(o.vault)}`,
@@ -287,6 +297,26 @@ export class ObsidianInstance {
       await new Promise((r) => setTimeout(r, 300));
     }
     return null;
+  }
+
+  /**
+   * The text of a JSON file in the vault, once it parses. Obsidian writes
+   * `data.json` and its own config in place (truncate, then write), so a read
+   * that lands in between sees an empty or cut-off file.
+   */
+  async readJsonFile(rel: string, timeoutMs = 10_000): Promise<string> {
+    const p = join(this.vault, rel);
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const raw = await fsp.readFile(p, "utf8").catch(() => "");
+      try {
+        JSON.parse(raw);
+        return raw;
+      } catch (e) {
+        if (Date.now() > deadline) throw new Error(`${rel} never held complete JSON: ${String(e)}; last read ${JSON.stringify(raw.slice(0, 200))}`);
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
   }
 
   async waitForGone(rel: string, timeoutMs = 45_000): Promise<boolean> {

@@ -26,9 +26,9 @@ use `rg`, never `grep`; never run `find /`. Commit messages end with the
 attribution lines your session was given; use a heredoc, never a
 double-quoted `-m` (backticks get command-substituted).
 
-## Status in one paragraph (2026-11-25, release 1.0.6)
+## Status in one paragraph (2026-12-14, release 1.0.7)
 
-obsync is released as 1.0.6 and in real use. The production server runs in
+obsync is released as 1.0.7 and in real use. The production server runs in
 Docker behind Caddy on the owner's host, with a nightly local snapshot and
 an encrypted off-site copy (`server/deploy/`, `server/README.md`). The
 owner's main vault is live on it (a Mac and an iPhone, with a recovery
@@ -244,7 +244,7 @@ DESIGN.md has the reasoning for each; the READMEs describe the result.
   the last good addresses (N7). The keychain-confirming restart waits for 30
   s without an edit (N8). Still open: streaming chunked writes to disk so a
   phone never holds a large file in memory (the root of N1 to N3).
-- **After 1.0.6, not yet released (2026-12-08), from a hunt on a phone**
+- **1.0.7 (2026-12-14), from a hunt on a phone**
   (`plugin/test/save-during-merge.test.ts`, `ios-return.test.ts`; rerun on
   an iPhone with an XCUITest driver and a second device writing the same
   note). The report was "Return sometimes makes two new lines on iOS". That

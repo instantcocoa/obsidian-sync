@@ -58,6 +58,29 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, config conflict root cause", () =
       await new Promise((r) => setTimeout(r, 200));
     }
   };
+  /**
+   * Wait until Obsidian has left this instance's app.json alone for five
+   * seconds. Obsidian both saves the file (debounced, from its in-memory
+   * settings) and reloads it when the file watcher reports a change, and on
+   * macOS that report can trail the write by a second or more. A step taken
+   * inside that window races Obsidian itself: a setConfig is dropped by the
+   * reload, or a pending save lands on top of what the plugin just wrote.
+   */
+  const quiet = async (inst: ObsidianInstance) => {
+    const file = join(inst.vault, ".obsidian/app.json");
+    const mtime = async () => (await fsp.stat(file).catch(() => ({ mtimeMs: -1 }))).mtimeMs;
+    const deadline = Date.now() + 30_000;
+    let last = await mtime();
+    let quietSince = Date.now();
+    while (Date.now() < deadline && Date.now() - quietSince < 5_000) {
+      await new Promise((r) => setTimeout(r, 250));
+      const now = await mtime();
+      if (now !== last) {
+        last = now;
+        quietSince = Date.now();
+      }
+    }
+  };
   const conflictsOnDisk = async (inst: ObsidianInstance) =>
     (await fsp.readdir(join(inst.vault, ".obsidian"))).filter((f) => / \(conflict /.test(f)).sort();
 
@@ -70,10 +93,19 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, config conflict root cause", () =
 
     // A real user action on B (toggle a setting through Obsidian's own API) makes
     // Obsidian rewrite the file on disk with no plugin involvement.
-    await b.eval((_p, app) => app.vault.setConfig("showLineNumber", true));
+    // Obsidian may still be reloading the file it rewrote at startup; a
+    // setting changed before that reload is silently lost (seen on macOS,
+    // whenever B's app.json had just been rewritten). Wait it out, and ask
+    // again if the change did not stick.
+    await quiet(b);
     const rewritten = await (async () => {
       const deadline = Date.now() + 40_000; // Obsidian debounces the save; a loaded CI runner can be slow
+      let asked = 0;
       while (Date.now() < deadline) {
+        if (Date.now() - asked > 10_000) {
+          await b.eval((_p, app) => app.vault.setConfig("showLineNumber", true));
+          asked = Date.now();
+        }
         const cur = await appJson(b);
         if (cur !== jb && /showLineNumber/.test(cur)) return cur;
         await new Promise((r) => setTimeout(r, 250));
@@ -82,7 +114,7 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, config conflict root cause", () =
     })();
     expect(rewritten).not.toBeNull();
     console.log(`B app.json after Obsidian's own rewrite: ${rewritten}`);
-  }, 60_000);
+  }, 120_000);
 
   it("WITHOUT the adoption rule, joining B reproduces the config conflict copy", async () => {
     await a.eval((plugin, _app, link) => plugin.createVault(link), await srv.createLink());
@@ -98,6 +130,9 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, config conflict root cause", () =
     expect(uploaded).toBe(true);
 
     // The two sides disagree with no shared base: that is the precondition.
+    // Read once neither Obsidian is still saving or reloading its own file,
+    // so what is read here is what the join meets.
+    await Promise.all([quiet(a), quiet(b)]);
     const [ja, jb] = await Promise.all([appJson(a), appJson(b)]);
     expect(jb).not.toBe(ja);
     // B's bytes are not any version A ever uploaded (so there is nothing to "converge" with).
@@ -140,7 +175,7 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, config conflict root cause", () =
     expect(await b.waitFor(() => (globalThis as any).app.plugins.plugins.obsync.engine.conflictFiles().length >= 1, 30_000)).toBe(true);
     const listed: string[] = await b.eval((plugin) => plugin.engine.conflictFiles());
     expect(listed).toContain(`.obsidian/${appCopy}`);
-  }, 120_000);
+  }, 240_000);
 
   it("WITH the adoption rule (default), the same join adopts the vault's app.json silently", async () => {
     // Leave, wipe B's local sync state, delete the conflict copy on both sides, and put B's own
@@ -182,22 +217,8 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, config conflict root cause", () =
     // Each setConfig above also left a debounced save pending. If the join
     // below finishes before it fires (the macOS runner joins in half a
     // second), Obsidian writes its in-memory settings over the adopted file:
-    // a legitimate later edit by B, but not what this test is about. Let the
-    // file go quiet first.
-    {
-      const file = join(b.vault, ".obsidian/app.json");
-      const deadline = Date.now() + 30_000;
-      let last = (await fsp.stat(file)).mtimeMs;
-      let quietSince = Date.now();
-      while (Date.now() < deadline && Date.now() - quietSince < 5_000) {
-        await new Promise((r) => setTimeout(r, 250));
-        const now = (await fsp.stat(file).catch(() => ({ mtimeMs: -1 }))).mtimeMs;
-        if (now !== last) {
-          last = now;
-          quietSince = Date.now();
-        }
-      }
-    }
+    // a legitimate later edit by B, but not what this test is about.
+    await quiet(b);
 
     await b.eval((plugin) => {
       plugin.engineOverrides = {};

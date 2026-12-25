@@ -145,7 +145,17 @@ looks like.
 Every version of every file stays on the server for 90 days (configurable),
 and the list of versions forever. **Show history for current file** lets you
 save any old version; **Restore vault to a point in time** rewinds the whole
-vault as new history, so it can be undone. Restore is a plugin command
+vault as new history, so it can be undone.
+
+**Create checkpoint** names the vault as it is now, for example before a big
+cleanup or a new plugin. It uploads this device's pending changes first and
+refuses if it cannot. **Show checkpoints** restores or deletes one. A
+checkpoint keeps the versions it needs until you delete it, past the 90
+days; there can be 100. Files created after it stay when you restore. The
+name is encrypted. The server must be new enough to know checkpoints.
+Changes another device has not uploaded yet are not part of it.
+
+Restore is a plugin command
 only: the server does the work but the request needs the vault keys, which
 the server never holds.
 

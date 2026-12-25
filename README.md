@@ -15,7 +15,7 @@ What you get:
   OS keychain on desktop and the device keychain on phones and tablets.
 - **Lost a device?** Remove it from another device. The vault keys rotate.
 - **History.** Every version is kept for 90 days. You can restore one file
-  or rewind the whole vault to a point in time.
+  or rewind the whole vault to a point in time, or to a checkpoint you named.
 - **Backups included.** The deploy kit snapshots the server nightly and can
   copy the snapshots off the host.
 - **Large files sync as chunks**, so an edit uploads only what changed.

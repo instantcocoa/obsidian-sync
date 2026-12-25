@@ -122,6 +122,34 @@ describe.skipIf(!OBSIDIAN_BIN)("real Obsidian, settings UI onboarding, rate limi
     }
   }, 120_000);
 
+  it("checkpoint through the UI: takes in text typed a moment ago, and Restore brings it back on both devices", async () => {
+    await a.eval(async (_p, app) => {
+      const f = await app.vault.create("Checkpoint.md", "saved");
+      const leaf = app.workspace.getLeaf("tab");
+      await leaf.openFile(f);
+      await leaf.setViewState({ type: "markdown", state: { file: f.path, mode: "source" } });
+      // Typed and not on disk yet: Obsidian saves a moment later.
+      leaf.view.editor.setValue("saved and just typed");
+      app.commands.executeCommandById("obsync:checkpoint");
+    });
+    await a.fill("Before the big cleanup", "ui checkpoint");
+    await a.clickModalButton("Create");
+    expect(await a.waitForNotice(/checkpoint "ui checkpoint" created/)).not.toBeNull();
+    expect(await b.waitForFile("Checkpoint.md", "saved and just typed")).not.toBeNull();
+
+    await a.eval((_p, app) => app.vault.modify(app.vault.getFileByPath("Checkpoint.md"), "ruined"));
+    expect(await b.waitForFile("Checkpoint.md", "ruined")).not.toBeNull();
+
+    await a.eval((_p, app) => void app.commands.executeCommandById("obsync:checkpoints"));
+    await a.clickModalButton("Restore"); // in the list
+    await a.waitFor(() => document.querySelectorAll(".modal").length > 1, 5_000);
+    await a.clickModalButton("Restore"); // the confirmation on top of it
+    expect(await a.waitForNotice(/restored \d+ files/)).not.toBeNull();
+    expect(await a.waitForFile("Checkpoint.md", "saved and just typed")).not.toBeNull();
+    expect(await b.waitForFile("Checkpoint.md", "saved and just typed")).not.toBeNull();
+    expect(await a.waitFor(() => document.querySelectorAll(".modal").length === 0, 5_000)).toBe(true);
+  }, 120_000);
+
   it("PIN protection: keys sealed on disk, plugin reload locks, wrong PIN refused, right PIN unlocks", async () => {
     // The OS keychain is real on macOS (Keychain) and Windows (DPAPI) and the
     // plugin must offer it there; on a headless Linux box Electron falls back

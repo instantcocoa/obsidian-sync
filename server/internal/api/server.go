@@ -204,6 +204,9 @@ func (s *Server) routes() {
 	m.HandleFunc("GET /v1/vaults/{v}/history", s.device(s.history))
 	m.HandleFunc("GET /v1/vaults/{v}/ops/{seq}", s.device(s.oneOp))
 	m.HandleFunc("POST /v1/vaults/{v}/restore", s.authority(s.restore))
+	m.HandleFunc("GET /v1/vaults/{v}/checkpoints", s.device(s.listCheckpoints))
+	m.HandleFunc("POST /v1/vaults/{v}/checkpoints", s.authority(s.createCheckpoint))
+	m.HandleFunc("DELETE /v1/vaults/{v}/checkpoints/{id}", s.authority(s.deleteCheckpoint))
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -1269,14 +1272,22 @@ func (s *Server) oneOp(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		At int64 `json:"at"`
+		At         int64  `json:"at"`
+		Checkpoint string `json:"checkpoint"`
 	}
-	if err := readJSON(r, &body, 1<<10); err != nil || body.At <= 0 {
-		writeErr(w, http.StatusBadRequest, "at (unix ms) required")
+	if err := readJSON(r, &body, 1<<10); err != nil || body.At < 0 || (body.At > 0) == (body.Checkpoint != "") {
+		writeErr(w, http.StatusBadRequest, "at (unix ms) or checkpoint (id) required")
 		return
 	}
 	v := r.PathValue("v")
-	n, skipped, err := s.st.Restore(r.Context(), v, actor(r), body.At)
+	var n int
+	var skipped []string
+	var err error
+	if body.Checkpoint != "" {
+		n, skipped, err = s.st.RestoreCheckpoint(r.Context(), v, actor(r), body.Checkpoint)
+	} else {
+		n, skipped, err = s.st.Restore(r.Context(), v, actor(r), body.At)
+	}
 	if err != nil {
 		s.fail(w, err)
 		return
@@ -1296,9 +1307,47 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"emitted": n, "skipped_path_ids": skipped, "cursor": vault.Seq})
 }
 
+// ---------- checkpoints ----------
+
+func (s *Server) listCheckpoints(w http.ResponseWriter, r *http.Request) {
+	cs, err := s.st.ListCheckpoints(r.Context(), r.PathValue("v"))
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"checkpoints": cs})
+}
+
+func (s *Server) createCheckpoint(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ID      string `json:"id"`
+		NameEnc []byte `json:"name_enc"`
+	}
+	if err := readJSON(r, &body, 1<<16); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad body")
+		return
+	}
+	c, err := s.st.CreateCheckpoint(r.Context(), r.PathValue("v"), actor(r), body.ID, body.NameEnc)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.event(r, "checkpoint.created", "seq", c.Seq)
+	writeJSON(w, http.StatusCreated, c)
+}
+
+func (s *Server) deleteCheckpoint(w http.ResponseWriter, r *http.Request) {
+	if err := s.st.DeleteCheckpoint(r.Context(), r.PathValue("v"), actor(r), r.PathValue("id")); err != nil {
+		s.fail(w, err)
+		return
+	}
+	s.event(r, "checkpoint.deleted")
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // ---------- GC ----------
 
-// GC removes blobs no head references and no op newer than retention
+// GC removes blobs no head, no op newer than retention and no checkpoint
 // references, for every vault. Returns the count removed.
 func (s *Server) GC(ctx context.Context, retention time.Duration) (int, error) {
 	vaults, err := s.st.ListVaults(ctx)

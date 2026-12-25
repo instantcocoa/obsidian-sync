@@ -185,6 +185,17 @@ func TestR7EveryDeviceWriteRouteRechecksTheWriterAtCommit(t *testing.T) {
 				}
 				return ""
 			}},
+		{"checkpoints", "POST", func(v string, a, b device, _ int64) string { return "/v1/vaults/" + v + "/checkpoints" },
+			func(v string, a, b device) ([]byte, map[string]string) {
+				bb, _ := jsonBytes(map[string]any{"id": hexID("late"), "name_enc": randBytes(40)})
+				return bb, jsonHdr(v)
+			},
+			func(e *env, v string, a, b device, _ int64) string {
+				if cs, _ := e.st.ListCheckpoints(e.t.Context(), v); len(cs) > 0 {
+					return "checkpoint created"
+				}
+				return ""
+			}},
 		{"recovery", "PUT", func(v string, a, b device, _ int64) string { return "/v1/vaults/" + v + "/recovery" },
 			func(v string, a, b device) ([]byte, map[string]string) {
 				bb, _ := jsonBytes(map[string]any{"pub_kex": testPubKex(), "recovery_enc": randBytes(80), "salt": randBytes(16), "auth": "rc_" + strings.Repeat("b", 40)})

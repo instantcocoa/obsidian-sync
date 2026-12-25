@@ -330,7 +330,9 @@ blobs    (vault_id, blob_id, epoch, ct_size, created_at, last_ref_at)
 | `GET` | `/v1/vaults/{v}/history?path_id=…` | All ops for a path (versions UI, restore), newest first, paged with `before`; chunk lists left out (`chunked`). |
 | `GET` | `/v1/vaults/{v}/ops/{seq}` | One op whole, chunk list included. |
 | `GET` | `/v1/vaults/{v}/ops?from=T` | Op log by time, for "restore vault to T" tooling. |
-| `POST` | `/v1/vaults/{v}/restore` | `{at: ms}`: re-emit, as new `put` ops, the head every path had at `at` (§4.5). Vault authority required, so only a member device can rewind. |
+| `POST` | `/v1/vaults/{v}/restore` | `{at: ms}`: re-emit, as new `put` ops, the head every path had at `at` (§4.5). Vault authority required, so only a member device can rewind. `{checkpoint: id}` instead means a checkpoint's position. |
+| `GET` / `POST` | `/v1/vaults/{v}/checkpoints` | List, or name the current position: `{id, name_enc}` (§4.5). Creating needs vault authority. |
+| `DELETE` | `/v1/vaults/{v}/checkpoints/{id}` | Forget one. Vault authority required. |
 
 All requests carry `Authorization: Bearer <device token>`, never a token in
 the query string. List routes clamp `limit` to 5000, `snapshot` is paged
@@ -360,6 +362,13 @@ Server-side, automatic, no device coordination:
 - A blob is live if any op within the retention window (default 90 days) or
   any current head references it, or if it was uploaded inside the window
   itself: a blob in the normal upload-then-post gap is never swept.
+- **Checkpoints.** A member can name the current position in the log. A
+  blob is also live while it holds what some path had at a checkpoint, so a
+  checkpoint can be restored completely however old it is. It is a `seq`,
+  not a time, so two writes in one millisecond stay apart. At most 100 per
+  vault. The name is encrypted under the name key (§5), which never
+  rotates, with the checkpoint's id in the AAD. Position and creation time
+  are the server's word, exactly as `created_at` is for "restore to T".
 - A daily sweep deletes dead blobs. The op log itself is retained forever.
 - "Restore vault to time T" = for every path, take the latest op with
   `created_at ≤ T`; if its blob is still present, emit a new `put` op. The

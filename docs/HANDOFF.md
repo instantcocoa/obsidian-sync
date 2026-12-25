@@ -346,6 +346,14 @@ DESIGN.md has the reasoning for each; the READMEs describe the result.
    no protection to the device keychain still has the keys in the clear in
    `data.json` (the fallback copy), until that launch has confirmed the
    keychain entry.
+7. **Named checkpoints for point-in-time restore** (owner's request,
+   2026-12-24). Today "Restore vault to a point in time" takes a typed date
+   and time. Let the owner tag the current moment with a name ("before
+   IC Explorer"), list the tags, and restore to one by picking it. To
+   settle: whether a tag keeps the versions it needs past the 90-day
+   history (without that, an old tag silently stops being restorable), that
+   the name is encrypted like other metadata, and that making a tag first
+   waits for pending changes to upload.
 
 ## The review rounds and device runs of 2026-11-07 and 2026-11-08
 

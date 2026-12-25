@@ -38,6 +38,7 @@ func TestCrossVaultIsolation(t *testing.T) {
 		{"GET", "/blobs?epoch_lt=9"}, {"PUT", "/blobs/" + bid}, {"GET", "/blobs/" + bid}, {"POST", "/ops"},
 		{"GET", "/ops?from=0"}, {"PATCH", "/ops/1/meta"}, {"GET", "/history?path_id=" + hexID("f.md")},
 		{"POST", "/restore"}, {"POST", "/invites"}, {"PATCH", "/devices/me"}, {"GET", ""},
+		{"GET", "/checkpoints"}, {"POST", "/checkpoints"}, {"DELETE", "/checkpoints/" + bid},
 	}
 	for _, rt := range routes {
 		r := e.do(rt.method, "/v1/vaults/"+v1+rt.path, a2.token, []byte("{}"), nil)

@@ -144,6 +144,15 @@ CREATE TABLE IF NOT EXISTS blobs (
   PRIMARY KEY (vault_id, blob_id)
 );
 CREATE INDEX IF NOT EXISTS blobs_epoch ON blobs(vault_id, epoch);
+CREATE TABLE IF NOT EXISTS checkpoints (
+  vault_id TEXT NOT NULL,
+  id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  name_enc BLOB NOT NULL,
+  device_id TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (vault_id, id)
+);
 CREATE TABLE IF NOT EXISTS links (
   token_hash BLOB PRIMARY KEY,
   kind TEXT NOT NULL,
@@ -1479,9 +1488,19 @@ func (s *Store) PatchMeta(ctx context.Context, vault string, by Actor, seq int64
 // keys: metadata and blob references are copied verbatim. Returns the number
 // of ops emitted and the paths skipped because their blob was collected.
 func (s *Store) Restore(ctx context.Context, vault string, by Actor, at int64) (emitted int, skipped []string, err error) {
+	return s.restore(ctx, vault, by, func(*sql.Tx) (string, int64, error) { return `p.created_at<=?`, at, nil })
+}
+
+// restore does the work for both kinds of point: `point` returns the
+// condition on ops p that means "at or before it", and its argument.
+func (s *Store) restore(ctx context.Context, vault string, by Actor, point func(*sql.Tx) (string, int64, error)) (emitted int, skipped []string, err error) {
 	device := by.Device
 	err = s.writeTx(ctx, func(tx *sql.Tx) error {
 		if err := s.actorLiveTx(ctx, tx, vault, by); err != nil {
+			return err
+		}
+		cond, arg, err := point(tx)
+		if err != nil {
 			return err
 		}
 		var seq int64
@@ -1492,8 +1511,8 @@ func (s *Store) Restore(ctx context.Context, vault string, by Actor, at int64) (
 			`SELECT o.`+strings.ReplaceAll(opCols, ", ", ", o.")+`, h.seq
 			 FROM heads h
 			 JOIN ops o ON o.vault_id=h.vault_id AND o.seq = (
-			   SELECT MAX(seq) FROM ops p WHERE p.vault_id=h.vault_id AND p.path_id=h.path_id AND p.created_at<=?)
-			 WHERE h.vault_id=? AND o.seq <> h.seq`, at, vault)
+			   SELECT MAX(seq) FROM ops p WHERE p.vault_id=h.vault_id AND p.path_id=h.path_id AND `+cond+`)
+			 WHERE h.vault_id=? AND o.seq <> h.seq`, arg, vault)
 		if err != nil {
 			return err
 		}
@@ -1538,21 +1557,32 @@ func (s *Store) Restore(ctx context.Context, vault string, by Actor, at int64) (
 
 // ---------- GC ----------
 
-// DeadBlobs lists blobs referenced neither by any head nor by any op created
-// after cutoff, and themselves older than cutoff: a blob uploaded moments ago
-// is in the normal upload-then-post window and must survive a sweep that
-// overlaps the push. Also prunes keybox rows below min_epoch as a side effect.
+// unreferenced is the condition on a row of blobs under which GC may remove
+// it: no head, no op created after the cutoff and no checkpoint needs it,
+// directly or as a chunk. Takes the cutoff twice. A checkpoint needs, for
+// each path, the last op at or before its position.
+const unreferenced = `
+	NOT EXISTS (SELECT 1 FROM ops o JOIN heads h ON h.vault_id=o.vault_id AND h.seq=o.seq
+	            WHERE o.vault_id=blobs.vault_id AND o.blob_id=blobs.blob_id)
+	AND NOT EXISTS (SELECT 1 FROM ops o WHERE o.vault_id=blobs.vault_id AND o.blob_id=blobs.blob_id AND o.created_at>?)
+	AND NOT EXISTS (SELECT 1 FROM op_chunks c JOIN heads h ON h.vault_id=c.vault_id AND h.seq=c.seq
+	                WHERE c.vault_id=blobs.vault_id AND c.blob_id=blobs.blob_id)
+	AND NOT EXISTS (SELECT 1 FROM op_chunks c JOIN ops o ON o.vault_id=c.vault_id AND o.seq=c.seq
+	                WHERE c.vault_id=blobs.vault_id AND c.blob_id=blobs.blob_id AND o.created_at>?)
+	AND NOT EXISTS (SELECT 1 FROM ops o JOIN checkpoints k ON k.vault_id=o.vault_id AND k.seq>=o.seq
+	                WHERE o.vault_id=blobs.vault_id AND o.blob_id=blobs.blob_id AND ` + currentAtCheckpoint + `)
+	AND NOT EXISTS (SELECT 1 FROM op_chunks c JOIN ops o ON o.vault_id=c.vault_id AND o.seq=c.seq
+	                JOIN checkpoints k ON k.vault_id=o.vault_id AND k.seq>=o.seq
+	                WHERE c.vault_id=blobs.vault_id AND c.blob_id=blobs.blob_id AND ` + currentAtCheckpoint + `)`
+
+const currentAtCheckpoint = `NOT EXISTS (SELECT 1 FROM ops p WHERE p.vault_id=o.vault_id AND p.path_id=o.path_id AND p.seq>o.seq AND p.seq<=k.seq)`
+
+// DeadBlobs lists blobs that are unreferenced and themselves older than
+// cutoff: a blob uploaded moments ago is in the normal upload-then-post
+// window and must survive a sweep that overlaps the push.
 func (s *Store) DeadBlobs(ctx context.Context, vault string, cutoff int64) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT b.blob_id FROM blobs b
-		 WHERE b.vault_id=? AND b.created_at<=?
-		   AND NOT EXISTS (SELECT 1 FROM ops o JOIN heads h ON h.vault_id=o.vault_id AND h.seq=o.seq
-		                   WHERE o.vault_id=b.vault_id AND o.blob_id=b.blob_id)
-		   AND NOT EXISTS (SELECT 1 FROM ops o WHERE o.vault_id=b.vault_id AND o.blob_id=b.blob_id AND o.created_at>?)
-		   AND NOT EXISTS (SELECT 1 FROM op_chunks c JOIN heads h ON h.vault_id=c.vault_id AND h.seq=c.seq
-		                   WHERE c.vault_id=b.vault_id AND c.blob_id=b.blob_id)
-		   AND NOT EXISTS (SELECT 1 FROM op_chunks c JOIN ops o ON o.vault_id=c.vault_id AND o.seq=c.seq
-		                   WHERE c.vault_id=b.vault_id AND c.blob_id=b.blob_id AND o.created_at>?)`,
+		`SELECT blob_id FROM blobs WHERE vault_id=? AND created_at<=? AND `+unreferenced,
 		vault, cutoff, cutoff, cutoff)
 	if err != nil {
 		return nil, err
@@ -1577,14 +1607,7 @@ func (s *Store) DeleteDeadBlob(ctx context.Context, vault, id string, cutoff int
 	var deleted bool
 	err := s.writeTx(ctx, func(tx *sql.Tx) error {
 		res, err := tx.ExecContext(ctx,
-			`DELETE FROM blobs WHERE vault_id=? AND blob_id=? AND created_at<=?
-			   AND NOT EXISTS (SELECT 1 FROM ops o JOIN heads h ON h.vault_id=o.vault_id AND h.seq=o.seq
-			                   WHERE o.vault_id=blobs.vault_id AND o.blob_id=blobs.blob_id)
-			   AND NOT EXISTS (SELECT 1 FROM ops o WHERE o.vault_id=blobs.vault_id AND o.blob_id=blobs.blob_id AND o.created_at>?)
-			   AND NOT EXISTS (SELECT 1 FROM op_chunks c JOIN heads h ON h.vault_id=c.vault_id AND h.seq=c.seq
-			                   WHERE c.vault_id=blobs.vault_id AND c.blob_id=blobs.blob_id)
-			   AND NOT EXISTS (SELECT 1 FROM op_chunks c JOIN ops o ON o.vault_id=c.vault_id AND o.seq=c.seq
-			                   WHERE c.vault_id=blobs.vault_id AND c.blob_id=blobs.blob_id AND o.created_at>?)`,
+			`DELETE FROM blobs WHERE vault_id=? AND blob_id=? AND created_at<=? AND `+unreferenced,
 			vault, id, cutoff, cutoff, cutoff)
 		if err != nil {
 			return err

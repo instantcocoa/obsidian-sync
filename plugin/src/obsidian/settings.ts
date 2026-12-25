@@ -135,6 +135,13 @@ export class ObsyncSettingTab extends PluginSettingTab {
       })
       .catch(() => {});
 
+    el.createEl("h3", { text: "History" });
+    new Setting(el)
+      .setName("Checkpoints")
+      .setDesc("Name the vault as it is now, and bring all of it back to that moment later. A checkpoint is kept until you delete it, beyond the usual history.")
+      .addButton((b) => b.setButtonText("Create…").onClick(() => this.plugin.cmdCheckpoint()))
+      .addButton((b) => b.setButtonText("Show").onClick(() => this.plugin.cmdCheckpoints()));
+
     el.createEl("h3", { text: "What to sync" });
     new Setting(el)
       .setName("Sync the config folder (" + this.app.vault.configDir + ")")

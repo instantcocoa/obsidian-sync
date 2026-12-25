@@ -338,6 +338,23 @@ export class Engine {
     }, delay);
   }
 
+  /**
+   * Return once everything on this disk is on the server; throw, saying why,
+   * when it cannot be. For a checkpoint, which must not silently miss an edit.
+   * A few rounds, because someone may be typing meanwhile.
+   */
+  async uploadAll(): Promise<void> {
+    for (let round = 0; round < 3; round++) {
+      await this.scan();
+      await this.sync();
+      if (this.stopped) throw new Error("sync is off on this device");
+      if (this.heldDeletes.length) throw new Error(`${this.heldDeletes.length} deletions are waiting for your confirmation (Apply held deletions)`);
+      if (this.status.phase === "error" || this.status.phase === "offline") throw new Error(this.status.message ?? this.status.phase);
+      if (this.dirty.size === 0) return;
+    }
+    throw new Error(`${this.dirty.size} changed files are not uploaded yet; try again in a moment`);
+  }
+
   getStatus(): Status {
     return this.status;
   }

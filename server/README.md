@@ -342,15 +342,18 @@ hex chars.
 | `GET` | `/v1/vaults/{v}/ops?from=ms&to=ms` | op log by time |
 | `GET` | `/v1/vaults/{v}/history?path_id=…` | ops for a path, newest first, 5000 per page; `before=SEQ` pages back, `more` says older versions remain; chunk lists are left out and marked `chunked` |
 | `GET` | `/v1/vaults/{v}/ops/{seq}` | one op whole, chunk list included |
-| `POST` | `/v1/vaults/{v}/restore` | **authority**. `{at: ms}` → re-emits older heads, chunk lists included; a version whose blob or any chunk is gone is skipped; `{emitted, skipped_path_ids}`. There is no CLI for this on purpose: the route needs the vault authority token, which the server never holds, so only the plugin's **Restore vault to a point in time** can ask (DESIGN.md §4.5) |
+| `POST` | `/v1/vaults/{v}/restore` | **authority**. `{at: ms}` → re-emits older heads, chunk lists included; a version whose blob or any chunk is gone is skipped; `{emitted, skipped_path_ids}`. There is no CLI for this on purpose: the route needs the vault authority token, which the server never holds, so only the plugin's **Restore vault to a point in time** can ask (DESIGN.md §4.5). `{checkpoint: id}` instead of `at` restores to a checkpoint |
+| `GET` | `/v1/vaults/{v}/checkpoints` | `{checkpoints: [{id, seq, name_enc, device_id, created_at}]}`, newest first |
+| `POST` | `/v1/vaults/{v}/checkpoints` | **authority**. `{id, name_enc}`: name the current position; `id` is 64 hex characters chosen by the client; at most 100 per vault |
+| `DELETE` | `/v1/vaults/{v}/checkpoints/{id}` | **authority**. Versions only it kept go at the next sweep |
 
 Invariants enforced server-side: a `put` needs its blob uploaded first, or
 every one of its chunks when it carries `chunks`;
 `base_seq` must equal the path's current head (0 for a new path); ops are
 never mutated except `meta_enc` re-encryption; `rotate` rejects a keybox that
 would lock any remaining device out; blob GC only removes blobs that no head
-references and no op newer than the retention window references, whether
-as its `blob_id` or as one of its chunks; every list
+references, no op newer than the retention window references and no
+checkpoint needs, whether as its `blob_id` or as one of its chunks; every list
 route clamps `limit` to 5000.
 
 ## Layout

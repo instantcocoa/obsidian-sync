@@ -91,6 +91,11 @@ function nameAad(deviceId: string): Uint8Array {
   return concat(utf8("name"), utf8(deviceId));
 }
 
+/** AAD for a checkpoint's name. A distinct prefix, so neither kind of name can stand in for the other. */
+function checkpointAad(id: string): Uint8Array {
+  return concat(utf8("checkpoint"), utf8(id));
+}
+
 async function hkdf(ikm: Uint8Array, salt: Uint8Array, info: Uint8Array, len = 32): Promise<Uint8Array> {
   const key = await subtle.importKey("raw", B(ikm), "HKDF", false, ["deriveBits"]);
   return new Uint8Array(await subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: B(salt), info: B(info) }, key, len * 8));
@@ -439,6 +444,22 @@ export class VaultCrypto {
     try {
       if (epoch === 0) return fromUtf8(await gcmDecrypt(await this.nameKey(), nonce, utf8("name"), ct));
       return fromUtf8(await gcmDecrypt(await this.metaKey(epoch), nonce, utf8("name"), ct));
+    } catch {
+      return null;
+    }
+  }
+
+  /** A checkpoint's name, bound to its id. Name key, so it outlives key rotations. */
+  async encryptCheckpointName(name: string, id: string, opts: { rng?: Rng } = {}): Promise<Uint8Array> {
+    const nonce = (opts.rng ?? defaultRng)(12);
+    return concat(u32le(0), nonce, await gcmEncrypt(await this.nameKey(), nonce, checkpointAad(id), utf8(name)));
+  }
+
+  /** The name, or null when no key holder gave this checkpoint that name. */
+  async decryptCheckpointName(nameEnc: Uint8Array, id: string): Promise<string | null> {
+    if (nameEnc.length < 16 + 16 || readU32le(nameEnc, 0) !== 0) return null;
+    try {
+      return fromUtf8(await gcmDecrypt(await this.nameKey(), nameEnc.subarray(4, 16), checkpointAad(id), nameEnc.subarray(16)));
     } catch {
       return null;
     }

@@ -136,11 +136,17 @@ export class PromptModal extends Modal {
   }
 }
 
+export interface ListAction {
+  label: string;
+  warning?: boolean;
+  run: () => Promise<void>;
+}
+
 export class ListModal extends Modal {
   constructor(
     app: App,
     private title: string,
-    private items: { label: string; detail?: string; action?: { label: string; warning?: boolean; run: () => Promise<void> } }[],
+    private items: { label: string; detail?: string; action?: ListAction; actions?: ListAction[] }[],
     private empty = "Nothing here.",
   ) {
     super(app);
@@ -150,8 +156,7 @@ export class ListModal extends Modal {
     if (this.items.length === 0) this.contentEl.createEl("p", { text: this.empty });
     for (const it of this.items) {
       const s = new Setting(this.contentEl).setName(it.label).setDesc(it.detail ?? "");
-      if (it.action) {
-        const a = it.action;
+      for (const a of [...(it.action ? [it.action] : []), ...(it.actions ?? [])]) {
         s.addButton((b) => {
           b.setButtonText(a.label).onClick(async () => {
             b.setDisabled(true);

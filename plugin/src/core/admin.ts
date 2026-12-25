@@ -31,7 +31,7 @@ import {
   type DeviceKeypair,
   type Keyring,
   type KeyringJSON, RECOVERY_ITERATIONS, LEGACY_RECOVERY_ITERATIONS, CryptoError, type FileMeta } from "./crypto";
-import { b64, fromB64, randomBytes, utf8 } from "./encoding";
+import { b64, fromB64, hex, randomBytes, utf8 } from "./encoding";
 import { Client, HttpError, type WireDevice, NetworkError } from "./transport";
 
 /** Everything a device persists to come back as itself. Stored in plugin data. */
@@ -470,4 +470,47 @@ export async function joinWithPassphrase(server: string, vaultId: string, passph
   const s = await finishEnrol(server, vaultId, deviceName, keyring, kp, joined, fetchImpl);
   if (legacy) await setRecoveryPassphrase(s, passphrase);
   return s;
+}
+
+// ---------- checkpoints ----------
+
+export interface CheckpointInfo {
+  id: string;
+  name: string;
+  deviceId: string;
+  createdAt: number;
+}
+
+export const MAX_CHECKPOINT_NAME = 100;
+
+/** Name the vault's current position on the server. Upload local changes first (Engine.uploadAll). */
+export async function createCheckpoint(s: Session, name: string): Promise<CheckpointInfo> {
+  name = name.trim().slice(0, MAX_CHECKPOINT_NAME);
+  if (!name) throw new Error("a checkpoint needs a name");
+  const id = hex(randomBytes(32));
+  const c = await checkpointCall(async () => s.client.createCheckpoint(s.identity.vaultId, id, await s.vc.encryptCheckpointName(name, id)));
+  return { id, name, deviceId: c.device_id, createdAt: c.created_at };
+}
+
+/** Newest first. */
+export async function listCheckpoints(s: Session): Promise<CheckpointInfo[]> {
+  const rows = await checkpointCall(() => s.client.checkpoints(s.identity.vaultId));
+  return Promise.all(
+    rows.map(async (c) => ({
+      id: c.id,
+      name: (await s.vc.decryptCheckpointName(fromB64(c.name_enc), c.id)) ?? "(unreadable name)",
+      deviceId: c.device_id,
+      createdAt: c.created_at,
+    })),
+  );
+}
+
+/** A server from before checkpoints has no such route and answers a bare 404 or 405. */
+async function checkpointCall<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (e) {
+    if (e instanceof HttpError && (e.status === 404 || e.status === 405)) throw new Error("this server is too old for checkpoints; update it first");
+    throw e;
+  }
 }

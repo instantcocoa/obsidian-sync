@@ -8,15 +8,17 @@
  */
 import { parseInviteLink, parseCreateLink, isCreateLink } from "../core/crypto";
 import { installDoubledReturnGuard } from "./ios-return";
-import { Notice, Plugin, Platform, type App } from "obsidian";
+import { MarkdownView, Notice, Plugin, Platform, type App } from "obsidian";
 import { Engine, type EngineConfig, type Status } from "../core/engine";
 import type { VaultInfo } from "../core/transport";
 import { DEFAULT_EXCLUSIONS, CONFIG_TOKEN } from "../core/paths";
 import {
+  createCheckpoint,
   createInviteLink,
   createVault,
   joinWithLink,
   joinWithPassphrase,
+  listCheckpoints,
   listDevices,
   openSession,
   removeDevice,
@@ -165,6 +167,8 @@ export default class ObsyncPlugin extends Plugin {
     this.addCommand({ id: "set-recovery", name: "Set recovery passphrase", callback: () => this.cmdSetRecovery() });
     this.addCommand({ id: "rotate", name: "Rotate vault keys", callback: () => this.cmdRotate() });
     this.addCommand({ id: "restore", name: "Restore vault to a point in time", callback: () => this.cmdRestore() });
+    this.addCommand({ id: "checkpoint", name: "Create checkpoint", callback: () => this.cmdCheckpoint() });
+    this.addCommand({ id: "checkpoints", name: "Show checkpoints", callback: () => this.cmdCheckpoints() });
     this.addCommand({ id: "history", name: "Show history for current file", callback: () => this.cmdHistory() });
     this.addCommand({ id: "rebuild", name: "Rebuild local sync state", callback: () => this.engine?.rebuildState() });
     this.addCommand({ id: "reupload", name: "Re-upload current file to the server", callback: () => this.cmdReupload() });
@@ -1093,10 +1097,81 @@ export default class ObsyncPlugin extends Plugin {
       const t = new Date(v[0].replace(" ", "T"));
       if (Number.isNaN(t.getTime())) throw new Error("could not parse that date");
       if (!(await ConfirmModal.ask(this.app, `Restore to ${t.toLocaleString()}?`, "Every file is set back to its version at that time, as new history. Nothing is lost: you can restore forward again.", "Restore"))) return;
+      await this.restoreTo(t.getTime());
+    });
+  }
+
+  private async restoreTo(to: number | { checkpoint: string }): Promise<void> {
+    const s = this.need();
+    const r = await s.client.restore(s.identity.vaultId, to);
+    new Notice(`obsync: restored ${r.emitted} files${r.skipped_path_ids.length ? `, ${r.skipped_path_ids.length} skipped (content no longer on server)` : ""}.`);
+    this.engine?.kick(0);
+  }
+
+  /** Put everything this device has on the server, open editors included. */
+  private async uploadAll(): Promise<void> {
+    if (!this.engine) throw new Error("sync is off on this device");
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const v = leaf.view;
+      // Obsidian writes a note a moment after the last keystroke. Compare first: saving an unchanged note could touch its date.
+      if (v instanceof MarkdownView && v.file && v.getViewData() !== (await this.app.vault.read(v.file))) await v.save();
+    }
+    await this.engine.uploadAll();
+  }
+
+  cmdCheckpoint(): Promise<void> {
+    return this.guard(async () => {
       const s = this.need();
-      const r = await s.client.restore(s.identity.vaultId, t.getTime());
-      new Notice(`obsync: restored ${r.emitted} files${r.skipped_path_ids.length ? `, ${r.skipped_path_ids.length} skipped (content no longer on server)` : ""}.`);
-      this.engine?.kick(0);
+      const v = await PromptModal.ask(this.app, "Create checkpoint", [{ name: "Name", placeholder: "Before the big cleanup" }], "Create");
+      if (!v) return;
+      const wait = new Notice("obsync: uploading changes first…", 0);
+      try {
+        await this.uploadAll();
+        const c = await createCheckpoint(s, v[0]);
+        new Notice(`obsync: checkpoint "${c.name}" created. Restore it from Show checkpoints.`);
+      } finally {
+        wait.hide();
+      }
+    });
+  }
+
+  cmdCheckpoints(): Promise<void> {
+    return this.guard(async () => {
+      const s = this.need();
+      const list = await listCheckpoints(s);
+      new ListModal(
+        this.app,
+        "Checkpoints",
+        list.map((c) => ({
+          label: c.name,
+          detail: new Date(c.createdAt).toLocaleString(),
+          actions: [
+            {
+              label: "Restore",
+              run: async () => {
+                const body = [
+                  "Every file that existed then is set back to its version at that moment, on all your devices. Files created since then stay.",
+                  "This is added as new history, so nothing is lost. To be able to come straight back, cancel and create a checkpoint first.",
+                ];
+                if (!(await ConfirmModal.ask(this.app, `Restore "${c.name}"?`, body, "Restore"))) return;
+                await this.uploadAll(); // so what is replaced is in the history
+                await this.restoreTo({ checkpoint: c.id });
+              },
+            },
+            {
+              label: "Delete",
+              warning: true,
+              run: async () => {
+                const body = "Your files do not change. Old versions that only this checkpoint was keeping are removed from the server at its next cleanup.";
+                if (!(await ConfirmModal.ask(this.app, `Delete checkpoint "${c.name}"?`, body, "Delete"))) return;
+                await s.client.deleteCheckpoint(s.identity.vaultId, c.id);
+                new Notice(`obsync: checkpoint "${c.name}" deleted.`);
+              },
+            },
+          ],
+        })),
+        "No checkpoints yet. Create one before a big change, and you can bring the whole vault back to it at any time.",
+      ).open();
     });
   }
 

@@ -53,6 +53,15 @@ function isNetworkFailure(e: unknown, caller?: AbortSignal): boolean {
   return name === "TimeoutError" || name === "AbortError";
 }
 
+/** A named position in the vault's log, as the server stores it. */
+export interface WireCheckpoint {
+  id: string;
+  seq: number;
+  name_enc: string;
+  device_id: string;
+  created_at: number;
+}
+
 export class HttpError extends Error {
   constructor(
     public status: number,
@@ -465,8 +474,21 @@ export class Client {
     return out;
   }
 
-  async restore(vaultId: string, atMs: number): Promise<{ emitted: number; skipped_path_ids: string[]; cursor: number }> {
-    return this.json("POST", `/v1/vaults/${vaultId}/restore`, { at: atMs }, { retry: false, authority: true });
+  /** Rewind the vault, as new history, to a time (ms) or to a checkpoint. */
+  async restore(vaultId: string, to: number | { checkpoint: string }): Promise<{ emitted: number; skipped_path_ids: string[]; cursor: number }> {
+    return this.json("POST", `/v1/vaults/${vaultId}/restore`, typeof to === "number" ? { at: to } : to, { retry: false, authority: true });
+  }
+
+  async checkpoints(vaultId: string): Promise<WireCheckpoint[]> {
+    return (await this.json<{ checkpoints: WireCheckpoint[] }>("GET", `/v1/vaults/${vaultId}/checkpoints`)).checkpoints;
+  }
+
+  async createCheckpoint(vaultId: string, id: string, nameEnc: Uint8Array): Promise<WireCheckpoint> {
+    return this.json("POST", `/v1/vaults/${vaultId}/checkpoints`, { id, name_enc: b64(nameEnc) }, { retry: false, authority: true });
+  }
+
+  async deleteCheckpoint(vaultId: string, id: string): Promise<void> {
+    await this.json("DELETE", `/v1/vaults/${vaultId}/checkpoints/${id}`, undefined, { retry: false, authority: true });
   }
 }
 

@@ -6,6 +6,7 @@
  */
 export class TFile {}
 export class TFolder {}
+export class MarkdownView {}
 export class Notice {
   constructor(_message: string, _timeout?: number) {}
 }

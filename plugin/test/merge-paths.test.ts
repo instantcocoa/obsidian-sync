@@ -58,6 +58,19 @@ describe("mergeJson", () => {
   it("conflicts on the same key changed differently", () => {
     expect(mergeJson(t('{"a":1}'), t('{"a":2}'), t('{"a":3}')).ok).toBe(false);
   });
+  it("one clashing key does not cost the others", () => {
+    const base = t('{"items":{"a":{"color":"red"},"gone":{"color":"red"}},"n":1}');
+    const local = t('{"items":{"a":{"color":"blue","icon":"star"},"b":{"color":"red"},"gone":{"color":"green"}},"n":2}');
+    const remote = t('{"items":{"a":{"color":"green"},"c":{"pin":"top"}},"n":1}');
+    const m = mergeJson(base, local, remote);
+    expect(m.ok).toBe(false);
+    expect(JSON.parse(fromUtf8(m.merged!))).toEqual({
+      items: { a: { color: "green", icon: "star" }, b: { color: "red" }, c: { pin: "top" }, gone: { color: "green" } },
+      n: 2,
+    });
+    // Nothing to take apart in a list: the caller falls back to keeping one file.
+    expect(mergeJson(t('["a"]'), t('["a","b"]'), t('["a","c"]'))).toEqual({ ok: false });
+  });
   it("handles arrays as atomic values", () => {
     const m = mergeJson(t('{"p":["a"]}'), t('{"p":["a","b"]}'), t('{"p":["a"],"q":1}'));
     expect(m.ok).toBe(true);

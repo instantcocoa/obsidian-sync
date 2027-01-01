@@ -9,14 +9,18 @@
  *   side that changed it, else the base's. A BOM is preserved verbatim.
  * - JSON (anything under $CONFIG ending in .json, and .canvas): key-level
  *   three-way merge. A key changed on one side only takes that side; the
- *   same key changed on both sides to different values is a conflict.
+ *   same key changed on both sides to different values is a conflict. One
+ *   such key does not cost the rest of the file: the result then says "not
+ *   clean" but still carries a merge, with the remote value for that key.
  */
 
 import { diffIndices } from "node-diff3";
 import { fromUtf8, isValidUtf8, utf8 } from "./encoding";
 
 export interface MergeResult {
+  /** Nothing either side changed was dropped. */
   ok: boolean;
+  /** With ok false (JSON only): merged, except that keys both sides changed have the remote value. Keep a copy of local. */
   merged?: Uint8Array;
 }
 
@@ -145,6 +149,7 @@ function isObj(v: Json): v is { [k: string]: Json } {
 }
 
 function mergeJsonValue(base: Json | undefined, local: Json | undefined, remote: Json | undefined): { ok: boolean; value?: Json } {
+  // ok false: `value` is what to use all the same, and something of local is not in it.
   const same = (a: Json | undefined, b: Json | undefined) => (a === undefined ? b === undefined : b !== undefined && eq(a, b));
   if (same(base, local)) return { ok: true, value: remote }; // only remote changed (or nobody)
   if (same(base, remote)) return { ok: true, value: local }; // only local changed
@@ -152,15 +157,17 @@ function mergeJsonValue(base: Json | undefined, local: Json | undefined, remote:
   if (local !== undefined && remote !== undefined && isObj(local) && isObj(remote) && (base === undefined || isObj(base))) {
     const baseObj = base !== undefined && isObj(base) ? base : undefined;
     const out: { [k: string]: Json } = {};
+    let ok = true;
     const keys = new Set([...Object.keys(local), ...Object.keys(remote), ...(baseObj ? Object.keys(baseObj) : [])]);
     for (const k of keys) {
       const m = mergeJsonValue(baseObj ? baseObj[k] : undefined, local[k], remote[k]);
-      if (!m.ok) return { ok: false };
+      if (!m.ok) ok = false;
       if (m.value !== undefined) out[k] = m.value;
     }
-    return { ok: true, value: out };
+    return { ok, value: out };
   }
-  return { ok: false };
+  // Changed here and removed there: the change stays, as it does for files.
+  return { ok: false, value: remote === undefined ? local : remote };
 }
 
 export function mergeJson(base: Uint8Array, local: Uint8Array, remote: Uint8Array): MergeResult {
@@ -173,9 +180,10 @@ export function mergeJson(base: Uint8Array, local: Uint8Array, remote: Uint8Arra
     return { ok: false };
   }
   const m = mergeJsonValue(b, l, r);
-  if (!m.ok || m.value === undefined) return { ok: false };
+  // Two lists or two bare values have no parts to save: that is a plain conflict.
+  if (m.value === undefined || (!m.ok && !(isObj(l) && isObj(r)))) return { ok: false };
   // Preserve the local file's indentation style if detectable.
   const txt = fromUtf8(local);
   const indent = /^\{\n(\s+)"/.exec(txt)?.[1] ?? (txt.includes("\n") ? 2 : 0);
-  return { ok: true, merged: utf8(JSON.stringify(m.value, null, indent) + (txt.endsWith("\n") ? "\n" : "")) };
+  return { ok: m.ok, merged: utf8(JSON.stringify(m.value, null, indent) + (txt.endsWith("\n") ? "\n" : "")) };
 }

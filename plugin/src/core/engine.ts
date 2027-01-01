@@ -1941,13 +1941,16 @@ export class Engine {
           this.fetchContent(head, meta, blobs),
         ]);
         const m = isJsonPath(logical) && isConfigLogical(logical) ? mergeJson(base, local, remote) : mergeText(base, local, remote);
-        if (m.ok && m.merged) {
+        if (m.merged) {
           const mergedHash = await this.vc.blobId(m.merged);
           // The two downloads above took time, and an editor saves every
           // couple of seconds: the merge was computed from `local`, and if
           // the file has moved on, writing it would undo that save (found on
           // a phone, 2026-12-08: text typed during the download vanished).
           await unchanged();
+          // Settings both sides changed: the head's values are used, so this
+          // device's version is put aside first, whole.
+          const sibDev = m.ok ? null : await this.saveSibling(logical, local);
           const mtime = Date.now();
           this.state.inflight[logical] = { blob: mergedHash, seq: head.seq, size: m.merged.length, mtime, from: localHash };
           await this.flushState();
@@ -1956,7 +1959,11 @@ export class Engine {
           // Base is now the head; disk holds the merge, which is dirty and uploads next.
           this.state.files[logical] = { hash: head.blob_id, seq: head.seq, at: head.created_at, size: -1, mtime: -1 };
           this.markDirty(logical);
-          this.log("info", `merged concurrent edits of ${devPath}`);
+          if (sibDev === null) this.log("info", `merged concurrent edits of ${devPath}`);
+          else {
+            this.log("warn", `merged ${devPath}, but some settings were changed on both sides; local version saved as ${sibDev}`);
+            this.hooks.onConflict?.(devPath, sibDev);
+          }
           this.hooks.afterApply?.(devPath, "put");
           return;
         }
@@ -1968,6 +1975,14 @@ export class Engine {
     // Sibling copy, then apply the head. Not from stale bytes: a copy of a
     // version the file has already left would go up as a conflict nobody had.
     await unchanged();
+    const sibDev = await this.saveSibling(logical, local);
+    await this.writeRemote(logical, head, meta, blobs, seen);
+    this.log("warn", `conflict on ${devPath}; local version saved as ${sibDev}`);
+    this.hooks.onConflict?.(devPath, sibDev);
+  }
+
+  /** Write this device's version beside the file as a conflict copy. Returns its device path. */
+  private async saveSibling(logical: string, local: Uint8Array): Promise<string> {
     const sibLogical = await this.siblingFor(logical, local);
     const own = (this.state.siblings ??= {});
     own[sibLogical] = Date.now();
@@ -1975,9 +1990,7 @@ export class Engine {
     const sibDev = this.device(sibLogical);
     await this.fs.write(sibDev, local, Date.now());
     this.markDirty(sibLogical);
-    await this.writeRemote(logical, head, meta, blobs, seen);
-    this.log("warn", `conflict on ${devPath}; local version saved as ${sibDev}`);
-    this.hooks.onConflict?.(devPath, sibDev);
+    return sibDev;
   }
 
   /**

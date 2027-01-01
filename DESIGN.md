@@ -1073,7 +1073,11 @@ for P is now M ≠ N.
    `diff3` semantics (non-overlapping hunks merge cleanly; overlapping hunks
    fall to step 3). Line endings and BOM are preserved verbatim; the merge
    works on lines split on `\n` with `\r` left attached. For `.json` under
-   `.obsidian`, merge at the JSON key level instead of line level. The base is
+   `.obsidian`, merge at the JSON key level instead of line level. A key both
+   sides changed differently takes the server's value (or the one side that
+   still has it), and the local file is also kept whole as a conflict copy, as
+   in step 3: one clashing setting must not cost a device every other setting
+   it changed while offline. Lists count as one value. The base is
    always the exact blob the pending op was based on, never "the nearest
    lower generation" (LiveSync's hidden-file JSON merge does the latter and
    its own spec lists it as unsafe).
